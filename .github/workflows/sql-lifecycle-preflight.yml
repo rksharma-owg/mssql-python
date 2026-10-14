@@ -1,0 +1,56 @@
+name: SQL lifecycle fork preflight
+on:
+  push:
+    branches: [codex/preflight-797-workflow]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.12'
+          - os: ubuntu-24.04
+            python: '3.13'
+          - os: ubuntu-24.04
+            python: '3.14'
+          - os: macos-latest
+            python: '3.13'
+          - os: macos-latest
+            python: '3.14'
+          - os: windows-latest
+            python: '3.13'
+          - os: windows-latest
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8d07be6d49adbc721bf93bfd1d7a35195286e655
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Dependencies
+        shell: bash
+        run: |
+          python -m pip install pybind11 cmake pytest black mssql-python-odbc==18.6.2.1
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi
+          if [ "$RUNNER_OS" = macOS ]; then brew install unixodbc openssl; fi
+      - name: Build POSIX
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: mssql_python/pybind
+        run: bash build.sh
+      - name: Build Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: mssql_python/pybind
+        run: build.bat
+      - name: Verify exact source and focused native regressions
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 8d07be6d49adbc721bf93bfd1d7a35195286e655
+          python -m black --check --line-length=100 tests/test_009_pooling.py
+          python -m pytest tests/test_009_pooling.py -k 'disable_pooling_during_native_acquire or disable_pooling_removes_pool or native_disconnect_hook_error or pool_size_accounting or pool_in_flight or (pool_release and not overflow) or pool_close_disconnect or pool_prune_stale or pool_manager_' -v
