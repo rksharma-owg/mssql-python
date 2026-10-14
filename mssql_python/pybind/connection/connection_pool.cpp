@@ -72,7 +72,6 @@ void ConnectionPool::invokeDisconnectHook() {
         if (*hook) {
             (*hook)();
         }
-        py::gil_scoped_acquire gil;
         hook.reset();
     }
 }
@@ -429,7 +428,7 @@ std::shared_ptr<Connection> ConnectionPool::acquire(const std::u16string& connSt
     return valid_conn;
 }
 
-void ConnectionPool::release(std::shared_ptr<Connection> conn) {
+void ConnectionPool::release(std::shared_ptr<Connection> conn, bool allow_reuse) {
     PERF_TIMER("ConnectionPool::release");
     if (!conn) {
         return;
@@ -440,7 +439,7 @@ void ConnectionPool::release(std::shared_ptr<Connection> conn) {
         std::lock_guard<std::mutex> lock(_mutex);
         if (conn->originPoolId() == _pool_id) {
             bool generation_matches = (conn->originGeneration() == _generation);
-            if (generation_matches && _pool.size() < _max_size) {
+            if (allow_reuse && generation_matches && _pool.size() < _max_size) {
                 conn->updateLastUsed();
                 _pool.push_back(conn);
                 if (_checked_out > 0) {
@@ -693,7 +692,7 @@ std::shared_ptr<Connection> ConnectionPoolManager::acquireConnection(
                 }
                 closing_guard.remove(key);
             }
-            if (!_accepting) {
+            if (!pool) {
                 return nullptr;
             }
         }
@@ -729,16 +728,24 @@ std::shared_ptr<Connection> ConnectionPoolManager::acquireConnection(
 void ConnectionPoolManager::returnConnection(const std::u16string& pool_key,
                                              const std::shared_ptr<Connection> conn) {
     std::shared_ptr<ConnectionPool> pool;
+    bool allow_reuse = false;
     {
         std::lock_guard<std::mutex> lock(_manager_mutex);
         auto it = _pools.find(pool_key);
         if (it != _pools.end()) {
             pool = it->second;
+            allow_reuse = _accepting;
         }
     }
     // Call release() outside _manager_mutex to avoid deadlock.
     if (pool) {
-        pool->release(conn);
+        pool->release(conn, allow_reuse);
+        std::lock_guard<std::mutex> lock(_manager_mutex);
+        auto it = _pools.find(pool_key);
+        if (!_accepting && it != _pools.end() && it->second == pool &&
+            pool.use_count() == 2 && pool->canEvict()) {
+            _pools.erase(it);
+        }
     } else {
         // No pool is registered under this key (e.g. the pool was lazily
         // evicted while this connection was checked out, or the key changed).

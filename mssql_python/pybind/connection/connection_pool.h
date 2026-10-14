@@ -35,8 +35,8 @@ class ConnectionPool {
                                         const py::dict& attrs_before = py::dict(),
                                         const py::object& token_factory = py::object());
 
-    // Returns a connection to the pool for reuse
-    void release(std::shared_ptr<Connection> conn);
+    // Returns a connection for reuse unless the manager has disabled pooling.
+    void release(std::shared_ptr<Connection> conn, bool allow_reuse = true);
 
     // Closes all connections in the pool, releasing resources
     void close();

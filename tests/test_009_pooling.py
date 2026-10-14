@@ -2475,3 +2475,109 @@ class TestNativeTokenFactory:
         finally:
             # Re-arm so sibling tests pool normally again.
             ddbc_bindings.enable_pooling(10, 600)
+
+
+@pytest.mark.parametrize("reuse_candidate", [False, True])
+def test_disable_pooling_during_native_acquire_discards_returned_connection(reuse_candidate):
+    """An in-flight acquire cannot retain an idle handle when returned after disable."""
+    _run_in_subprocess(
+        """
+        import threading
+        from mssql_python import ddbc_bindings as d
+
+        d.enable_pooling(1, 600)
+        d._set_pool_manager_mock_mode(True)
+        if REUSE_CANDIDATE:
+            initial = d.Connection("SERVER=mock;", True, {}, "disable-repro")
+            initial.close()
+            pool = d._get_pool_for_key("disable-repro")
+            pool.close()
+            pool.inject_candidate("SERVER=mock;", 1, True)
+
+        entered, release = threading.Event(), threading.Event()
+        connections, errors = [], []
+        calls = [0]
+
+        def factory():
+            calls[0] += 1
+            if calls[0] == 1:
+                entered.set()
+                assert release.wait(5)
+            return {}
+
+        def acquire():
+            try:
+                connections.append(
+                    d.Connection("SERVER=mock;", True, {}, "disable-repro", factory)
+                )
+            except BaseException as ex:
+                errors.append(ex)
+
+        worker = threading.Thread(target=acquire)
+        worker.start()
+        assert entered.wait(5)
+        pool = d._get_pool_for_key("disable-repro")
+        d.disable_pooling()
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive(), "worker hung"
+        assert not errors, errors
+        assert calls[0] == 2
+        del pool
+        connections[0].close()
+        assert d._get_pool_for_key("disable-repro") is None
+        """.replace("REUSE_CANDIDATE", str(reuse_candidate)),
+        None,
+    )
+
+
+def test_disable_pooling_removes_pool_after_checked_out_return():
+    """The last pre-disable checkout disconnects and removes its retired pool."""
+    _run_in_subprocess(
+        """
+        from mssql_python import ddbc_bindings as d
+
+        d.enable_pooling(1, 600)
+        d._set_pool_manager_mock_mode(True)
+        conn = d.Connection("SERVER=mock;", True, {}, "disabled-return")
+        pool = d._get_pool_for_key("disabled-return")
+        d.disable_pooling()
+        assert pool.current_size == 1
+        del pool
+        conn.close()
+        assert d._get_pool_for_key("disabled-return") is None
+        """,
+        None,
+    )
+
+
+def test_native_disconnect_hook_error_does_not_interrupt_cleanup():
+    """A diagnostic hook error cannot strand a connection's teardown reservation."""
+    _run_in_subprocess(
+        """
+        import sys
+        from mssql_python import ddbc_bindings as d
+
+        errors = []
+        sys.unraisablehook = errors.append
+        pool = d._TestConnectionPool(1, 600)
+        pool.set_mock_mode(True)
+        conn = pool.acquire("SERVER=mock;")
+        pool.release(conn)
+
+        def fail():
+            raise ValueError("disconnect hook failed")
+
+        pool.set_on_disconnect_hook(fail)
+        pool.close()
+        assert pool.current_size == 0
+        assert pool.in_flight == 0
+        assert len(errors) == 1
+        assert isinstance(errors[0].exc_value, ValueError)
+        pool.set_on_disconnect_hook(None)
+        conn = pool.acquire("SERVER=mock;")
+        pool.release(conn)
+        pool.close()
+        """,
+        None,
+    )
