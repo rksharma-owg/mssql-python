@@ -1,0 +1,134 @@
+name: SQL lifecycle review preflight
+on:
+  push:
+    branches: [chore/pool-lifecycle-preflight]
+permissions:
+  contents: read
+env:
+  PATCH_SHA: 5c49a55f39a588698b08ce52ae83930d3b196c81
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-latest, windows-11-arm]
+        python: ['3.13', '3.14', '3.15']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5c49a55f39a588698b08ce52ae83930d3b196c81
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify tested source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          python --version
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          python -m pip install pybind11 cmake pytest mssql-python-odbc==18.6.2.1
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi
+          if [ "$RUNNER_OS" = macOS ]; then brew install unixodbc openssl; fi
+      - name: Build POSIX
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: mssql_python/pybind
+        run: bash build.sh
+      - name: Build Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: mssql_python/pybind
+        run: build.bat
+      - name: Run focused lifecycle regressions
+        shell: bash
+        run: |
+          python -m pytest tests/test_009_pooling.py -k 'disable_pooling_during_native_acquire or disable_pooling_removes_pool or native_disconnect_hook_error or pool_size_accounting or pool_in_flight or (pool_release and not overflow) or pool_close_disconnect or pool_prune_stale or pool_manager_' -v
+  native-sanitation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5c49a55f39a588698b08ce52ae83930d3b196c81
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Verify source and install locked build dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake unixodbc-dev
+          python -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt
+      - name: Build and run native pool sanitation tests
+        run: |
+          cmake -S mssql_python/pybind -B mssql_python/pybind/build/native-tests -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build mssql_python/pybind/build/native-tests --config Release --target pool_sanitation_tests --parallel 2
+          ctest --test-dir mssql_python/pybind/build/native-tests -C Release --output-on-failure --no-tests=error --timeout 120 -R '^pool_sanitation$'
+  formatting-and-typing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5c49a55f39a588698b08ce52ae83930d3b196c81
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Verify source and install check dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          python -m pip install -r requirements-lint.txt -r requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y unixodbc-dev
+      - name: Pinned formatting check
+        run: python -m pre_commit run black-check --all-files --hook-stage pre-push
+      - name: Build native extension
+        working-directory: mssql_python/pybind
+        run: bash build.sh
+      - name: Strict source and stub typing gate
+        run: python -m pytest tests/test_typing.py -m typing -v
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5c49a55f39a588698b08ce52ae83930d3b196c81
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Verify source and install build dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          sudo apt-get update
+          sudo apt-get install -y unixodbc-dev
+          python -m pip install pybind11 cmake
+      - uses: github/codeql-action/init@bf58c2ac1f8060aa73f1225f461c80391348076a
+        with:
+          languages: c-cpp
+          build-mode: manual
+      - name: Build for analysis
+        working-directory: mssql_python/pybind
+        run: bash build.sh
+      - uses: github/codeql-action/analyze@bf58c2ac1f8060aa73f1225f461c80391348076a
+        with:
+          upload: false
+          output: codeql-results
+      - name: Record analysis count without publishing findings
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          files = list(pathlib.Path('codeql-results').glob('*.sarif'))
+          assert files, 'CodeQL must produce SARIF'
+          count = sum(len(run.get('results', [])) for path in files for run in json.loads(path.read_text()).get('runs', []))
+          print(f'CodeQL findings requiring triage: {count}')
+          assert count == 0, 'Findings require private triage and baseline comparison before publication'
+          PY
