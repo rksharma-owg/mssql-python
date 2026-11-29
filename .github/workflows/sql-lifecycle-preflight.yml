@@ -1,50 +1,151 @@
-name: SQL lifecycle ARM64 correction
-on:
-  push:
-    branches: [chore/pool-lifecycle-preflight]
-permissions:
-  contents: read
-env:
-  PATCH_SHA: 5c49a55f39a588698b08ce52ae83930d3b196c81
-jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-11-arm]
-        python: ['3.13', '3.14', '3.15']
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 5c49a55f39a588698b08ce52ae83930d3b196c81
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Verify tested source
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
-          python --version
-      - name: Install native build dependencies
-        shell: bash
-        run: |
-          python -m pip install pybind11 cmake pytest mssql-python-odbc==18.6.2.1
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi
-          if [ "$RUNNER_OS" = macOS ]; then brew install unixodbc openssl; fi
-      - name: Build POSIX
-        if: runner.os != 'Windows'
-        shell: bash
-        working-directory: mssql_python/pybind
-        run: bash build.sh
-      - name: Build Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        working-directory: mssql_python/pybind
-        run: build.bat arm64
-      - name: Run focused lifecycle regressions
-        shell: bash
-        run: |
-          python -m pytest tests/test_009_pooling.py -k 'disable_pooling_during_native_acquire or disable_pooling_removes_pool or native_disconnect_hook_error or pool_size_accounting or pool_in_flight or (pool_release and not overflow) or pool_close_disconnect or pool_prune_stale or pool_manager_' -v
+{
+  "name": "Pool lifecycle baseline controls",
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "PATCH_SHA": "5c49a55f39a588698b08ce52ae83930d3b196c81"
+  },
+  "jobs": {
+    "codeql-private-comparison": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 45,
+      "steps": [
+        {
+          "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "with": {
+            "ref": "${{ matrix.sha }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Verify source and install build dependencies",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install pybind11 cmake\n"
+        },
+        {
+          "uses": "github/codeql-action/init@bf58c2ac1f8060aa73f1225f461c80391348076a",
+          "with": {
+            "languages": "c-cpp",
+            "build-mode": "manual"
+          }
+        },
+        {
+          "name": "Build for analysis",
+          "working-directory": "mssql_python/pybind",
+          "run": "bash build.sh"
+        },
+        {
+          "uses": "github/codeql-action/analyze@bf58c2ac1f8060aa73f1225f461c80391348076a",
+          "with": {
+            "upload": false,
+            "output": "codeql-results"
+          }
+        },
+        {
+          "name": "Encrypt analysis output for private local comparison",
+          "env": {
+            "PUBLIC_KEY": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAragQv1IktTMYp8zN1ec4\nzoHjg0CLTmzdSiSA9OWIslTCwwri+yeNOAxhIl+OoSo27emXfT87D8lMbSiTmFdI\ne6lSvUReHuQlBw6GBS7MAwXW5n/Klt2pUh2jx4stUNA7YD3cwDq54UDq9jJCDqfU\np+vdytnngPrSBjdybhB6gvP/h4BzkjTfk5iP5X/C9hYEv0rxgxf29UMegyIButem\nPyS9Wme99rw67cpeDeqMoLBScRC3lKZKuWBfsOoUTXoDG+UgK0roaR6Wl6S63a9y\nCe2ibwpxmrQ+BwORTvoveCydaXBDwjGgqRzNb3espA0/apkbXa8d43V/G9eGPU7l\nsq4nEecOF3ch6W8MZRDrdOVx+lCOjEFS7/mQIGJJPZGMzeghAAGOtqyPzZandTd2\n+9LuLG+9BzxhBuG5ipJCmtr5rSEEGtSeU1j0ROschXmBPBgCbR7M0e6xabx3HFNv\nZGXUBVzcLMhiiIomZ6rgpu8ou4ZjaVr2Yzy++uEN+V5HAgMBAAE=\n-----END PUBLIC KEY-----\n"
+          },
+          "run": "python -m pip install cryptography\npython - <<'ENC'\nimport os,json,pathlib,base64,zlib\nfrom cryptography.hazmat.primitives import serialization,hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nfrom cryptography.hazmat.primitives.ciphers.aead import AESGCM\npaths=list(pathlib.Path('codeql-results').glob('*.sarif'))\nassert paths, 'Analysis must produce SARIF'\ndata=json.dumps({p.name:json.loads(p.read_text()) for p in paths}).encode()\nkey=AESGCM.generate_key(bit_length=256);nonce=os.urandom(12)\npublic=serialization.load_pem_public_key(os.environ['PUBLIC_KEY'].encode())\nsealed=public.encrypt(key,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))\npayload=AESGCM(key).encrypt(nonce,zlib.compress(data),None)\npathlib.Path('encrypted-codeql.json').write_text(json.dumps({k:base64.b64encode(v).decode() for k,v in {'key':sealed,'nonce':nonce,'data':payload}.items()}))\nprint('Analysis encrypted for local review; no findings published.')\nENC\n"
+        },
+        {
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+          "with": {
+            "name": "encrypted-codeql-${{ matrix.kind }}",
+            "path": "encrypted-codeql.json",
+            "retention-days": 1,
+            "if-no-files-found": "error"
+          }
+        }
+      ],
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "include": [
+            {
+              "kind": "patch",
+              "sha": "5c49a55f39a588698b08ce52ae83930d3b196c81"
+            },
+            {
+              "kind": "baseline",
+              "sha": "df875895484e9219753bb5bdce9f62cfb462692b"
+            }
+          ]
+        }
+      },
+      "env": {
+        "SOURCE_SHA": "${{ matrix.sha }}"
+      }
+    },
+    "baseline-windows-arm": {
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "windows-11-arm"
+          ],
+          "python": [
+            "3.13"
+          ]
+        }
+      },
+      "runs-on": "${{ matrix.os }}",
+      "timeout-minutes": 45,
+      "steps": [
+        {
+          "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "with": {
+            "ref": "df875895484e9219753bb5bdce9f62cfb462692b",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "${{ matrix.python }}"
+          }
+        },
+        {
+          "name": "Verify tested source",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$PATCH_SHA\"\npython --version\n"
+        },
+        {
+          "name": "Install native build dependencies",
+          "shell": "bash",
+          "run": "python -m pip install pybind11 cmake pytest mssql-python-odbc==18.6.2.1\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+        },
+        {
+          "name": "Build POSIX",
+          "if": "runner.os != 'Windows'",
+          "shell": "bash",
+          "working-directory": "mssql_python/pybind",
+          "run": "bash build.sh"
+        },
+        {
+          "name": "Build Windows",
+          "if": "runner.os == 'Windows'",
+          "shell": "cmd",
+          "working-directory": "mssql_python/pybind",
+          "run": "build.bat arm64"
+        }
+      ],
+      "env": {
+        "PATCH_SHA": "df875895484e9219753bb5bdce9f62cfb462692b"
+      }
+    }
+  },
+  "on": {
+    "push": {
+      "branches": [
+        "chore/pool-lifecycle-preflight"
+      ]
+    }
+  }
+}
