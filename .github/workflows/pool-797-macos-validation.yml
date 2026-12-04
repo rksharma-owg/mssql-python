@@ -14,7 +14,7 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "a4023abd5d99677d2e399386fce6cbbe3287202d",
+    "SOURCE_SHA": "07a2408ff50a1aa7c473ad6906597a726edfc944",
     "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204"
   },
   "jobs": {
@@ -55,7 +55,6 @@
         "fail-fast": false,
         "matrix": {
           "os": [
-            "macos-26",
             "macos-15-intel"
           ]
         }

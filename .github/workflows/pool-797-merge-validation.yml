@@ -14,9 +14,9 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "71199e758b3f3ce1be7aeb27076ac5c4950f5cc1",
+    "SOURCE_SHA": "bd9b30e0fe4e277ede5a0e1d1ac2117f987b3095",
     "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204",
-    "PATCH_SHA": "a4023abd5d99677d2e399386fce6cbbe3287202d",
+    "PATCH_SHA": "07a2408ff50a1aa7c473ad6906597a726edfc944",
     "BASELINE_SHA": "6325bc616625d795fdd0275041770df576a10648"
   },
   "jobs": {
