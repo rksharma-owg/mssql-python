@@ -1,0 +1,77 @@
+{
+  "name": "Pool 797 current-main merge validation",
+  "on": {
+    "push": {
+      "branches": [
+        "ci/797-notification-preflight-20261204"
+      ],
+      "paths": [
+        ".github/workflows/pool-797-merge-validation.yml"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "SOURCE_SHA": "71199e758b3f3ce1be7aeb27076ac5c4950f5cc1",
+    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204",
+    "PATCH_SHA": "a4023abd5d99677d2e399386fce6cbbe3287202d",
+    "BASELINE_SHA": "6325bc616625d795fdd0275041770df576a10648"
+  },
+  "jobs": {
+    "merged-main-full-validation": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 90,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.12"
+          }
+        },
+        {
+          "name": "Verify source and install dependencies",
+          "run": "test \"$(git rev-parse HEAD^1)\" = \"$BASELINE_SHA\"\ntest \"$(git rev-parse HEAD^2)\" = \"$PATCH_SHA\"\ntest \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev llvm clang lcov\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\npython -m pip install coverage-lcov lcov-cobertura\ngh release download v2.6 --repo linux-test-project/lcov --pattern lcov-2.6.tar.gz --dir \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP\"\necho \"67a45db99b8ef0260c3fac9a2e3749fd8fa350a15e235dd3c29b356d97755c75  lcov-2.6.tar.gz\" | sha256sum --check --strict\ntar -xzf lcov-2.6.tar.gz\nsudo make -C lcov-2.6 install LCOV_NO_DOC=1 LCOV_NO_XS=1\n",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          }
+        },
+        {
+          "name": "Build with upstream coverage instrumentation",
+          "working-directory": "mssql_python/pybind",
+          "run": "bash build.sh codecov"
+        },
+        {
+          "name": "Start isolated SQL Server",
+          "run": "password=\"$(openssl rand -hex 20)Ab1!\"\necho \"::add-mask::$password\"\necho \"DB_PASSWORD=$password\" >> \"$GITHUB_ENV\"\necho \"DB_CONNECTION_STRING=SERVER=localhost,1433;DATABASE=master;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes\" >> \"$GITHUB_ENV\"\ndocker run -d --name pool-test-sql -p 1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=\"$password\" mcr.microsoft.com/mssql/server:2022-latest\nfor i in $(seq 1 60); do\n  if docker exec -e SQLCMDPASSWORD=\"$password\" pool-test-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SELECT 1' >/dev/null 2>&1; then exit 0; fi\n  sleep 2\ndone\nexit 1\n"
+        },
+        {
+          "name": "Run upstream full suite and unified coverage",
+          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\nbash generate_codecov.sh --reruns 3 --reruns-delay 2\npython -m pytest tests/test_typing.py -m typing -v\n"
+        },
+        {
+          "name": "Restore instrumented source and redact reports",
+          "if": "always()",
+          "run": "if [ -f mssql_python/pybind/.source_backup_coverage.tar.gz ]; then\n  (cd mssql_python/pybind && tar -xzf .source_backup_coverage.tar.gz && rm .source_backup_coverage.tar.gz)\nfi\ngit diff --exit-code\npython - <<'REDACT'\nimport os,pathlib\nsecret=os.environ.get('DB_PASSWORD','')\nfor name in ['test-results.xml','coverage.xml','total.info']:\n p=pathlib.Path(name)\n if p.exists() and secret:p.write_text(p.read_text().replace(secret,'[REDACTED]'))\nREDACT\n"
+        },
+        {
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+          "if": "always()",
+          "with": {
+            "name": "merged-main-coverage",
+            "path": "test-results.xml\ncoverage.xml\ntotal.info",
+            "if-no-files-found": "warn"
+          }
+        }
+      ]
+    }
+  }
+}
