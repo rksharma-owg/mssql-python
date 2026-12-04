@@ -1,0 +1,80 @@
+{
+  "name": "Pool 797 stale-open concern verification",
+  "on": {
+    "push": {
+      "branches": [
+        "ci/797-notification-preflight-20261204"
+      ],
+      "paths": [
+        ".github/workflows/pool-797-stale-concern.yml",
+        ".github/stale-cleanup-validation/**"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "SOURCE_SHA": "d3d6f1e1be62696883d701c94b7545b8253ec197"
+  },
+  "jobs": {
+    "native": {
+      "runs-on": "${{ matrix.os }}",
+      "timeout-minutes": 35,
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "ubuntu-24.04",
+            "ubuntu-24.04-arm",
+            "windows-latest",
+            "windows-11-arm",
+            "macos-15-intel"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ github.sha }}",
+            "path": "validation",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "path": "source",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Verify exact source and install native prerequisites",
+          "shell": "bash",
+          "working-directory": "source",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython --version\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+        },
+        {
+          "name": "Build exact PR code with additional stale-open regression",
+          "shell": "bash",
+          "working-directory": "source",
+          "run": "overlay=\"$(cd ../validation/.github/stale-cleanup-validation && pwd)\"\nextra=()\nif [ \"$RUNNER_OS\" = Windows ]; then extra=(-DCMAKE_CXX_FLAGS_INIT=/bigobj); fi\ncmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\" -DCMAKE_PROJECT_INCLUDE=\"$overlay/native-overlay.cmake\" -DSTALE_REPRO_TEST=\"$overlay/pool_sanitation_stale_repro.cpp\" \"${extra[@]}\"\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
+        },
+        {
+          "name": "Run all native controls and stale-open failure/retry regression",
+          "shell": "bash",
+          "working-directory": "source",
+          "run": "ctest --test-dir build-ci -C Release --verbose --output-on-failure --no-tests=error --timeout 120 -R '^pool_sanitation$'\ngit diff --exit-code\n"
+        }
+      ]
+    }
+  }
+}
