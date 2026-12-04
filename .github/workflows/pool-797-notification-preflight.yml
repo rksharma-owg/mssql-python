@@ -1,0 +1,69 @@
+{
+  "name": "Pool 797 notification reproduction",
+  "on": {
+    "push": {
+      "branches": [
+        "ci/797-notification-preflight-20261204"
+      ],
+      "paths": [
+        ".github/workflows/pool-797-notification-preflight.yml"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "SOURCE_SHA": "0668b5137f09fb37ee802ab23abed91d25fa8986"
+  },
+  "jobs": {
+    "linux-sql-baseline": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 35,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Verify source and install dependencies",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nbash eng/scripts/install-mssql-py-core.sh\n"
+        },
+        {
+          "name": "Build extension and native tests",
+          "run": "cmake -S mssql_python/pybind -B /tmp/native -DBUILD_NATIVE_POOL_TESTS=ON\ncmake --build /tmp/native --parallel 2\n/tmp/native/pool_sanitation_tests\npython eng/scripts/mssql_python_rs.py --verify\n"
+        },
+        {
+          "name": "Start isolated SQL Server",
+          "run": "password=\"$(openssl rand -hex 20)Ab1!\"\necho \"::add-mask::$password\"\necho \"DB_CONNECTION_STRING=SERVER=localhost,1433;DATABASE=master;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes\" >> \"$GITHUB_ENV\"\ndocker run -d --name pool-test-sql -p 1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=\"$password\" mcr.microsoft.com/mssql/server:2022-latest\nfor i in $(seq 1 60); do\n  if docker exec -e SQLCMDPASSWORD=\"$password\" pool-test-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SELECT 1' >/dev/null 2>&1; then exit 0; fi\n  sleep 2\ndone\nexit 1\n"
+        },
+        {
+          "name": "Instrument baseline handle-lifetime assertion",
+          "run": "python - <<'DIAG'\nfrom pathlib import Path\np=Path('tests/test_009_pooling.py');s=p.read_text();s=s.replace('assert disconnected.count(target) == 1, \"Failed candidate was not cleaned up once\"','assert disconnected.count(target) == 1, (\"Failed candidate was not cleaned up once\", target, disconnected, login_calls if replacement_fails else [])');p.write_text(s)\nDIAG\n"
+        },
+        {
+          "name": "Reproduce maintainer-reported pooling failures",
+          "run": "python -m pytest tests/test_009_pooling.py -k 'pool_checkout_attribute_failure_recovery or old_pool_generation_cannot_enter_replacement_pool' -vv --tb=short --junitxml=pool-baseline.xml"
+        },
+        {
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+          "if": "always()",
+          "with": {
+            "name": "pool-baseline",
+            "path": "pool-baseline.xml",
+            "if-no-files-found": "warn"
+          }
+        }
+      ]
+    }
+  }
+}
