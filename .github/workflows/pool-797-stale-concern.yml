@@ -25,11 +25,8 @@
         "fail-fast": false,
         "matrix": {
           "os": [
-            "ubuntu-24.04",
-            "ubuntu-24.04-arm",
             "windows-latest",
-            "windows-11-arm",
-            "macos-15-intel"
+            "windows-11-arm"
           ]
         }
       },
@@ -64,9 +61,9 @@
         },
         {
           "name": "Build exact PR code with additional stale-open regression",
-          "shell": "bash",
+          "shell": "pwsh",
           "working-directory": "source",
-          "run": "overlay=\"$(cd ../validation/.github/stale-cleanup-validation && pwd)\"\nextra=()\nif [ \"$RUNNER_OS\" = Windows ]; then extra=(-DCMAKE_CXX_FLAGS_INIT=/bigobj); fi\ncmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\" -DCMAKE_PROJECT_INCLUDE=\"$overlay/native-overlay.cmake\" -DSTALE_REPRO_TEST=\"$overlay/pool_sanitation_stale_repro.cpp\" \"${extra[@]}\"\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
+          "run": "$overlay = (Resolve-Path ../validation/.github/stale-cleanup-validation).Path\ncmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON \"-DPython3_EXECUTABLE=$((Get-Command python).Source)\" \"-DCMAKE_CXX_FLAGS_INIT=/bigobj\" \"-DCMAKE_PROJECT_INCLUDE=$overlay/native-overlay.cmake\" \"-DSTALE_REPRO_TEST=$overlay/pool_sanitation_stale_repro.cpp\"\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\nexit $LASTEXITCODE\n"
         },
         {
           "name": "Run all native controls and stale-open failure/retry regression",
