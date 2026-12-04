@@ -1,0 +1,56 @@
+{
+  "name": "Pool 797 alternate macOS native validation",
+  "on": {
+    "push": {
+      "branches": [
+        "ci/797-notification-preflight-20261204"
+      ],
+      "paths": [
+        ".github/workflows/pool-797-macos-validation.yml"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "SOURCE_SHA": "a4023abd5d99677d2e399386fce6cbbe3287202d",
+    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204"
+  },
+  "jobs": {
+    "macos-native": {
+      "runs-on": "macos-26",
+      "timeout-minutes": 35,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Install native prerequisites",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+        },
+        {
+          "name": "Build native target",
+          "shell": "bash",
+          "run": "if [ \"$RUNNER_OS\" = macOS ]; then\n  # The shipped extension is universal2; this embedded-Python test executable\n  # runs on the host architecture and must link to the host's Python library.\n  echo 'cmake_language(DEFER CALL set_property TARGET pool_sanitation_tests PROPERTY OSX_ARCHITECTURES \"${CMAKE_HOST_SYSTEM_PROCESSOR}\")' > \"$RUNNER_TEMP/native-host.cmake\"\n  cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\" -DCMAKE_PROJECT_INCLUDE=\"$RUNNER_TEMP/native-host.cmake\"\nelse\n  cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\"\nfi\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
+        },
+        {
+          "name": "Run native pool regressions",
+          "shell": "bash",
+          "run": "ctest --test-dir build-ci -C Release --verbose --output-on-failure --no-tests=error --timeout 120 -R '^pool_sanitation$'"
+        }
+      ]
+    }
+  }
+}
