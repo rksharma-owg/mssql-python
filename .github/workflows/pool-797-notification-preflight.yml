@@ -37,7 +37,7 @@
         },
         {
           "name": "Verify source and install dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
         },
         {
           "name": "Build extension and native tests",
@@ -95,7 +95,7 @@
           "env": {
             "STATIC_DEPS": "true"
           },
-          "run": "if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Wrong source SHA' }\npython -m pip install -r requirements.txt\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -m pip install mssql-python-odbc==18.6.2.1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./eng/scripts/install-mssql-py-core.ps1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+          "run": "if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Wrong source SHA' }\npython -m pip install -r requirements.txt\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -m pip install mssql-python-odbc==18.6.2.2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./eng/scripts/install-mssql-py-core.ps1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
         },
         {
           "name": "Build extension and native tests",
@@ -149,12 +149,12 @@
         {
           "name": "Install native prerequisites",
           "shell": "bash",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
         },
         {
           "name": "Build native target",
           "shell": "bash",
-          "run": "cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\"\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
+          "run": "if [ \"$RUNNER_OS\" = macOS ]; then\n  # The shipped extension is universal2; this embedded-Python test executable\n  # runs on the host architecture and must link to the host's Python library.\n  echo 'cmake_language(DEFER CALL set_property TARGET pool_sanitation_tests PROPERTY OSX_ARCHITECTURES \"${CMAKE_HOST_SYSTEM_PROCESSOR}\")' > \"$RUNNER_TEMP/native-host.cmake\"\n  cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\" -DCMAKE_PROJECT_INCLUDE=\"$RUNNER_TEMP/native-host.cmake\"\nelse\n  cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\"\nfi\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
         },
         {
           "name": "Run native pool regressions",
@@ -200,7 +200,7 @@
         },
         {
           "name": "Verify source and install build dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.1 cryptography\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2 cryptography\n"
         },
         {
           "uses": "github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
