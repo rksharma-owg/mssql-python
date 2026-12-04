@@ -40,7 +40,7 @@
         },
         {
           "name": "Build extension and native tests",
-          "run": "cmake -S mssql_python/pybind -B /tmp/native -DBUILD_NATIVE_POOL_TESTS=ON\ncmake --build /tmp/native --parallel 2\n/tmp/native/pool_sanitation_tests\npython eng/scripts/mssql_python_rs.py --verify\n"
+          "run": "cmake -S mssql_python/pybind -B /tmp/native -DBUILD_NATIVE_POOL_TESTS=ON\ncmake --build /tmp/native --parallel 2\ncp /tmp/native/*.so mssql_python/\n/tmp/native/pool_sanitation_tests\npython eng/scripts/mssql_python_rs.py --verify\n"
         },
         {
           "name": "Start isolated SQL Server",
