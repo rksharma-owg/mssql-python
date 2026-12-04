@@ -19,7 +19,7 @@
   },
   "jobs": {
     "macos-native": {
-      "runs-on": "macos-26",
+      "runs-on": "${{ matrix.os }}",
       "timeout-minutes": 35,
       "steps": [
         {
@@ -50,7 +50,16 @@
           "shell": "bash",
           "run": "ctest --test-dir build-ci -C Release --verbose --output-on-failure --no-tests=error --timeout 120 -R '^pool_sanitation$'"
         }
-      ]
+      ],
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "macos-26",
+            "macos-15-intel"
+          ]
+        }
+      }
     }
   }
 }
