@@ -1,5 +1,5 @@
 {
-  "name": "Pool 797 notification reproduction",
+  "name": "Pool 797 review validation",
   "on": {
     "push": {
       "branches": [
@@ -14,12 +14,13 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "0668b5137f09fb37ee802ab23abed91d25fa8986"
+    "SOURCE_SHA": "a4023abd5d99677d2e399386fce6cbbe3287202d",
+    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204"
   },
   "jobs": {
-    "linux-sql-baseline": {
+    "linux-sql-patch": {
       "runs-on": "ubuntu-24.04",
-      "timeout-minutes": 35,
+      "timeout-minutes": 45,
       "steps": [
         {
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -36,7 +37,7 @@
         },
         {
           "name": "Verify source and install dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nbash eng/scripts/install-mssql-py-core.sh\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
         },
         {
           "name": "Build extension and native tests",
@@ -47,21 +48,212 @@
           "run": "password=\"$(openssl rand -hex 20)Ab1!\"\necho \"::add-mask::$password\"\necho \"DB_CONNECTION_STRING=SERVER=localhost,1433;DATABASE=master;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes\" >> \"$GITHUB_ENV\"\ndocker run -d --name pool-test-sql -p 1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=\"$password\" mcr.microsoft.com/mssql/server:2022-latest\nfor i in $(seq 1 60); do\n  if docker exec -e SQLCMDPASSWORD=\"$password\" pool-test-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SELECT 1' >/dev/null 2>&1; then exit 0; fi\n  sleep 2\ndone\nexit 1\n"
         },
         {
-          "name": "Instrument baseline handle-lifetime assertion",
-          "run": "python - <<'DIAG'\nfrom pathlib import Path\np=Path('tests/test_009_pooling.py');s=p.read_text();s=s.replace('assert disconnected.count(target) == 1, \"Failed candidate was not cleaned up once\"','assert disconnected.count(target) == 1, (\"Failed candidate was not cleaned up once\", target, disconnected, login_calls if replacement_fails else [])');p.write_text(s)\nDIAG\n"
-        },
-        {
-          "name": "Reproduce maintainer-reported pooling failures",
-          "run": "python -m pytest tests/test_009_pooling.py -k 'pool_checkout_attribute_failure_recovery or old_pool_generation_cannot_enter_replacement_pool' -vv --tb=short --junitxml=pool-baseline.xml"
+          "name": "Run focused SQL, typing, dependency and pipeline suites",
+          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\npython -m pytest tests/test_009_pooling.py tests/test_000_dependencies.py tests/test_039_rs_runtime_pipelines.py -v --junitxml=pool-patch.xml\npython -m pytest tests/test_typing.py -m typing -v\n"
         },
         {
           "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
           "if": "always()",
           "with": {
-            "name": "pool-baseline",
-            "path": "pool-baseline.xml",
+            "name": "linux-pool-patch",
+            "path": "pool-patch.xml",
             "if-no-files-found": "warn"
           }
+        }
+      ]
+    },
+    "windows-sql": {
+      "runs-on": "windows-latest",
+      "timeout-minutes": 50,
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "python": [
+            "3.14",
+            "3.15"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "${{ matrix.python }}",
+            "allow-prereleases": true
+          }
+        },
+        {
+          "name": "Verify source and install dependencies",
+          "shell": "pwsh",
+          "env": {
+            "STATIC_DEPS": "true"
+          },
+          "run": "if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Wrong source SHA' }\npython -m pip install -r requirements.txt\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -m pip install mssql-python-odbc==18.6.2.1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./eng/scripts/install-mssql-py-core.ps1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+        },
+        {
+          "name": "Build extension and native tests",
+          "shell": "pwsh",
+          "run": "cmake -S mssql_python/pybind -B build-ci -DBUILD_NATIVE_POOL_TESTS=ON\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ncmake --build build-ci --config Release --parallel 2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nGet-ChildItem build-ci -Filter '*.pyd' -Recurse | Copy-Item -Destination mssql_python\n./build-ci/Release/pool_sanitation_tests.exe\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+        },
+        {
+          "name": "Start isolated LocalDB and test pooling",
+          "shell": "pwsh",
+          "run": "SqlLocalDB start MSSQLLocalDB\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$env:DB_CONNECTION_STRING = 'SERVER=(localdb)\\MSSQLLocalDB;DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes'\npython -m pytest tests/test_009_pooling.py -v --junitxml=windows-pool.xml\nexit $LASTEXITCODE\n"
+        },
+        {
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+          "if": "always()",
+          "with": {
+            "name": "windows-pool-${{ matrix.python }}",
+            "path": "windows-pool.xml",
+            "if-no-files-found": "warn"
+          }
+        }
+      ]
+    },
+    "native-platforms": {
+      "runs-on": "${{ matrix.os }}",
+      "timeout-minutes": 35,
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "os": [
+            "ubuntu-24.04",
+            "ubuntu-24.04-arm",
+            "windows-11-arm",
+            "macos-15"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Install native prerequisites",
+          "shell": "bash",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.1\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+        },
+        {
+          "name": "Build native target",
+          "shell": "bash",
+          "run": "cmake -S mssql_python/pybind -B build-ci -DCMAKE_BUILD_TYPE=Release -DENABLE_PROFILING=OFF -DBUILD_NATIVE_POOL_TESTS=ON -DPython3_EXECUTABLE=\"$(command -v python)\"\ncmake --build build-ci --config Release --target pool_sanitation_tests --parallel 2\n"
+        },
+        {
+          "name": "Run native pool regressions",
+          "shell": "bash",
+          "run": "ctest --test-dir build-ci -C Release --output-on-failure --no-tests=error --timeout 120 -R '^pool_sanitation$'"
+        }
+      ]
+    },
+    "analysis": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 45,
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "include": [
+            {
+              "kind": "baseline",
+              "sha": "0668b5137f09fb37ee802ab23abed91d25fa8986"
+            },
+            {
+              "kind": "patch",
+              "sha": "a4023abd5d99677d2e399386fce6cbbe3287202d"
+            }
+          ]
+        }
+      },
+      "env": {
+        "SOURCE_SHA": "${{ matrix.sha }}"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Verify source and install build dependencies",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.1 cryptography\n"
+        },
+        {
+          "uses": "github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
+          "with": {
+            "languages": "c-cpp",
+            "build-mode": "manual"
+          }
+        },
+        {
+          "name": "Build for CodeQL",
+          "working-directory": "mssql_python/pybind",
+          "run": "bash build.sh"
+        },
+        {
+          "uses": "github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
+          "with": {
+            "upload": false,
+            "output": "codeql-results"
+          }
+        },
+        {
+          "uses": "microsoft/DevSkim-Action@4b5047945a44163b94642a1cecc0d93a3f428cc6",
+          "with": {
+            "ignore_globs": "tests/**,**/test_*.py,benchmarks/**",
+            "ignore_rules_list": "DS176209"
+          }
+        },
+        {
+          "name": "Encrypt analysis output",
+          "env": {
+            "ANALYSIS_PUBLIC_KEY": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUFqRlMyRi81akVnNHUyMndiczE5UgpLZ2FrcEZNRFRzbGE0Sy96bENjRGUrZjJISmVBbXFCY3hpZU13bnVjb09RUHdKUWdiMmxVd2tURUkvS281dWFkCkdtd0s0VTRBSTdoVU1SRERtQzM0UEZsTE5QMGVFbUJNQWNBZGNna1JWSjZtUTdCODVWdVkzRGtYZlFOZ3V5UDUKUFVSSWZqUVRZMm1oRG9zUkt5UXVVS2FKNDBKK3pmTjlGbUpzSnFTcjkxbjRiNlM4UUNDUCtYaDNrRlMycmU5cgp5d0VwQStJczgwczZSQUJqNm5Ma1RjNExpK1JnNGJuRFdNZHFqQ0Nvd1N6ZU5zeStnaS95cURiZGpuZjZoOTBVCm5laEhmU0M0eW1GSFpYaHdlVzZFN3h2UUdDZjF6MldpeEV0alFMd1lLRDNrZlhGbDRHdlM0b0t4UzcrVVVNd2kKTjRZaFo1RE9NUWc2SkpOMVBrdEltbjFSYllkMkZaSUovcXBmRE4rdmRNc2JEV2tzVlc0Q2ZPaXJOcEFyRVA3NQpJUHA5L0dNNFJHOHJRNjBRSndYL21tNzAxblpMb2xwWkEwRXRWOEYwdmFLMDNYa0w2K2RUUGNqNmEzeXJqUDRBCnVOM1pRNFo2RHRyMk1uelBITC9rL2lPR3VUa3FkeUwxcWUrcExEZjRFNUJkQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="
+          },
+          "run": "python - <<'ENC'\nimport os,json,pathlib,base64,zlib\nfrom cryptography.hazmat.primitives import serialization,hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nfrom cryptography.hazmat.primitives.ciphers.aead import AESGCM\npaths=list(pathlib.Path('codeql-results').glob('*.sarif'))+[pathlib.Path('devskim-results.sarif')]\npaths=[p for p in paths if p.exists()]\nassert paths\npayload=json.dumps({p.name:json.loads(p.read_text()) for p in paths}).encode()\npublic=serialization.load_pem_public_key(base64.b64decode(os.environ['ANALYSIS_PUBLIC_KEY']))\nkey=AESGCM.generate_key(bit_length=256);nonce=os.urandom(12)\nsealed=public.encrypt(key,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))\nresult={'key':sealed,'nonce':nonce,'data':AESGCM(key).encrypt(nonce,zlib.compress(payload),None)}\npathlib.Path('encrypted-analysis.json').write_text(json.dumps({k:base64.b64encode(v).decode() for k,v in result.items()}))\nENC\n"
+        },
+        {
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+          "with": {
+            "name": "private-analysis-${{ matrix.kind }}",
+            "path": "encrypted-analysis.json",
+            "if-no-files-found": "error",
+            "retention-days": 1
+          }
+        }
+      ]
+    },
+    "alpine-dependency": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 20,
+      "container": "alpine:3.22",
+      "steps": [
+        {
+          "name": "Build the reported XML dependency from source",
+          "run": "apk add --no-cache build-base python3 python3-dev py3-pip libxml2-dev libxslt-dev zlib-dev\npython3 -m venv /tmp/venv\n/tmp/venv/bin/python -m pip install --no-binary=lxml lxml==6.2.1\n/tmp/venv/bin/python -c \"from lxml import etree; assert etree.fromstring(b'<ok/>').tag == 'ok'\"\n"
         }
       ]
     }
