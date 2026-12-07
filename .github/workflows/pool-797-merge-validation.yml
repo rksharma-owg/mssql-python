@@ -1,5 +1,5 @@
 {
-  "name": "Pool 797 current-main merge validation",
+  "name": "Pool 797 full exact-commit coverage",
   "on": {
     "push": {
       "branches": [
@@ -14,10 +14,10 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "4fa88138a57bd35dfe5e144258b7c63a52aec64e",
-    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204",
-    "PATCH_SHA": "aea1110872782fbf9212902bccac03df41acb315",
-    "BASELINE_SHA": "6325bc616625d795fdd0275041770df576a10648"
+    "SOURCE_SHA": "59f38e60aa9696e2c2016d5bae0621ac02c03090",
+    "BASELINE_SHA": "cc4eda1109508a6a4f43db4a8de199c1e74cfeb8",
+    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261207",
+    "MSSQL_ARROW_TEST_INTERPOSITION": "1"
   },
   "jobs": {
     "merged-main-full-validation": {
@@ -29,7 +29,7 @@
           "with": {
             "ref": "${{ env.SOURCE_SHA }}",
             "persist-credentials": false,
-            "fetch-depth": 2
+            "fetch-depth": 0
           }
         },
         {
@@ -40,7 +40,7 @@
         },
         {
           "name": "Verify source and install dependencies",
-          "run": "test \"$(git rev-parse HEAD^1)\" = \"$BASELINE_SHA\"\ntest \"$(git rev-parse HEAD^2)\" = \"$PATCH_SHA\"\ntest \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev llvm clang lcov\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\npython -m pip install coverage-lcov lcov-cobertura\ngh release download v2.6 --repo linux-test-project/lcov --pattern lcov-2.6.tar.gz --dir \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP\"\necho \"67a45db99b8ef0260c3fac9a2e3749fd8fa350a15e235dd3c29b356d97755c75  lcov-2.6.tar.gz\" | sha256sum --check --strict\ntar -xzf lcov-2.6.tar.gz\nsudo make -C lcov-2.6 install LCOV_NO_DOC=1 LCOV_NO_XS=1\n",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev llvm clang lcov\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\npython -m pip install coverage-lcov lcov-cobertura\ngh release download v2.6 --repo linux-test-project/lcov --pattern lcov-2.6.tar.gz --dir \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP\"\necho \"67a45db99b8ef0260c3fac9a2e3749fd8fa350a15e235dd3c29b356d97755c75  lcov-2.6.tar.gz\" | sha256sum --check --strict\ntar -xzf lcov-2.6.tar.gz\nsudo make -C lcov-2.6 install LCOV_NO_DOC=1 LCOV_NO_XS=1\n",
           "env": {
             "GH_TOKEN": "${{ github.token }}"
           }
@@ -56,7 +56,7 @@
         },
         {
           "name": "Run upstream full suite and unified coverage",
-          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\nbash generate_codecov.sh --reruns 3 --reruns-delay 2\npython -m pytest tests/test_typing.py -m typing -v\n"
+          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\nbash generate_codecov.sh --reruns 3 --reruns-delay 2\npython -m pytest tests/test_typing.py -m typing -v\ntest -s unified-coverage/coverage.xml\n"
         },
         {
           "name": "Restore instrumented source and redact reports",
@@ -68,7 +68,7 @@
           "if": "always()",
           "with": {
             "name": "merged-main-coverage",
-            "path": "test-results.xml\ncoverage.xml\ntotal.info",
+            "path": "test-results.xml\ncoverage.xml\ntotal.infounified-coverage/coverage.xml\n",
             "if-no-files-found": "warn"
           }
         }
