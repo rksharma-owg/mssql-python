@@ -1,0 +1,72 @@
+{
+  "name": "Pool 797 exact-commit static analysis",
+  "on": {
+    "push": {
+      "branches": [
+        "ci/797-notification-preflight-20261204"
+      ],
+      "paths": [
+        ".github/workflows/pool-797-dec07-analysis.yml"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "SOURCE_SHA": "59f38e60aa9696e2c2016d5bae0621ac02c03090",
+    "BASELINE_SHA": "cc4eda1109508a6a4f43db4a8de199c1e74cfeb8"
+  },
+  "jobs": {
+    "analysis": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 45,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "ref": "${{ env.SOURCE_SHA }}",
+            "persist-credentials": false,
+            "fetch-depth": 0
+          }
+        },
+        {
+          "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+          "with": {
+            "python-version": "3.13"
+          }
+        },
+        {
+          "name": "Verify source and install build dependencies",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2 cryptography\n"
+        },
+        {
+          "uses": "github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
+          "with": {
+            "languages": "c-cpp",
+            "build-mode": "manual"
+          }
+        },
+        {
+          "name": "Build for CodeQL",
+          "working-directory": "mssql_python/pybind",
+          "run": "bash build.sh"
+        },
+        {
+          "uses": "github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
+          "with": {
+            "upload": false,
+            "output": "codeql-results"
+          }
+        },
+        {
+          "uses": "microsoft/DevSkim-Action@4b5047945a44163b94642a1cecc0d93a3f428cc6",
+          "with": {
+            "ignore_globs": "tests/**,**/test_*.py,benchmarks/**",
+            "ignore_rules_list": "DS176209"
+          }
+        }
+      ]
+    }
+  }
+}
