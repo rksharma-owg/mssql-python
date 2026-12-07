@@ -1,5 +1,5 @@
 {
-  "name": "Pool 797 review validation",
+  "name": "Pool 797 test isolation and handle release preflight",
   "on": {
     "push": {
       "branches": [
@@ -14,8 +14,8 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "aea1110872782fbf9212902bccac03df41acb315",
-    "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261204"
+    "SOURCE_SHA": "59f38e60aa9696e2c2016d5bae0621ac02c03090",
+    "BASELINE_SHA": "cc4eda1109508a6a4f43db4a8de199c1e74cfeb8"
   },
   "jobs": {
     "linux-sql-patch": {
@@ -26,7 +26,8 @@
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "with": {
             "ref": "${{ env.SOURCE_SHA }}",
-            "persist-credentials": false
+            "persist-credentials": false,
+            "fetch-depth": 0
           }
         },
         {
@@ -37,11 +38,11 @@
         },
         {
           "name": "Verify source and install dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
         },
         {
           "name": "Build extension and native tests",
-          "run": "cmake -S mssql_python/pybind -B /tmp/native -DBUILD_NATIVE_POOL_TESTS=ON\ncmake --build /tmp/native --parallel 2\ncp /tmp/native/*.so mssql_python/\n/tmp/native/pool_sanitation_tests\npython eng/scripts/mssql_python_rs.py --verify\n"
+          "run": "cmake -S mssql_python/pybind -B /tmp/native -DBUILD_NATIVE_POOL_TESTS=ON\ncmake --build /tmp/native --parallel 2\ncp /tmp/native/*.so mssql_python/\n/tmp/native/pool_sanitation_tests\npython eng/scripts/mssql_python_rs.py --verify\npython - <<'PYEXPORTS'\nfrom mssql_python import ddbc_bindings as bindings\nfor name in (\"_TestConnectionPool\", \"_TestPooledConnection\", \"_get_pool_for_key\", \"_set_pool_manager_mock_mode\"):\n    assert not hasattr(bindings, name), name\nfor name in (\"origin_generation\", \"origin_pool_id\"):\n    assert not hasattr(bindings.Connection, name), name\nPYEXPORTS\n"
         },
         {
           "name": "Start isolated SQL Server",
@@ -79,7 +80,8 @@
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "with": {
             "ref": "${{ env.SOURCE_SHA }}",
-            "persist-credentials": false
+            "persist-credentials": false,
+            "fetch-depth": 0
           }
         },
         {
@@ -95,17 +97,17 @@
           "env": {
             "STATIC_DEPS": "true"
           },
-          "run": "if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Wrong source SHA' }\npython -m pip install -r requirements.txt\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -m pip install mssql-python-odbc==18.6.2.2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./eng/scripts/install-mssql-py-core.ps1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+          "run": "if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Wrong source SHA' }\nif ((git merge-base HEAD $env:BASELINE_SHA) -ne $env:BASELINE_SHA) { throw 'Wrong upstream baseline' }\npython -m pip install -r requirements.txt\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\npython -m pip install mssql-python-odbc==18.6.2.2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./eng/scripts/install-mssql-py-core.ps1\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
         },
         {
           "name": "Build extension and native tests",
           "shell": "pwsh",
-          "run": "cmake -S mssql_python/pybind -B build-ci -DBUILD_NATIVE_POOL_TESTS=ON\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ncmake --build build-ci --config Release --parallel 2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nGet-ChildItem build-ci -Filter '*.pyd' -Recurse | Copy-Item -Destination mssql_python\n./build-ci/Release/pool_sanitation_tests.exe\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+          "run": "cmake -S mssql_python/pybind -B build-ci -DBUILD_NATIVE_POOL_TESTS=ON -DMSSQL_POOL_TEST_HOOKS=ON -DCMAKE_CXX_FLAGS_INIT=/bigobj\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\ncmake --build build-ci --config Release --parallel 2\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nGet-ChildItem build-ci -Filter '*.pyd' -Recurse | Copy-Item -Destination mssql_python\n./build-ci/Release/pool_sanitation_tests.exe\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
         },
         {
           "name": "Start isolated LocalDB and test pooling",
           "shell": "pwsh",
-          "run": "SqlLocalDB start MSSQLLocalDB\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$env:DB_CONNECTION_STRING = 'SERVER=(localdb)\\MSSQLLocalDB;DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes'\npython -m pytest tests/test_009_pooling.py -v --junitxml=windows-pool.xml\nexit $LASTEXITCODE\n"
+          "run": "python -c \"from mssql_python import ddbc_bindings as bindings; assert hasattr(bindings, '_TestConnectionPool')\"\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nSqlLocalDB start MSSQLLocalDB\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$env:DB_CONNECTION_STRING = 'SERVER=(localdb)\\MSSQLLocalDB;DATABASE=master;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes'\npython -m pytest tests/test_009_pooling.py -v --junitxml=windows-pool.xml\nexit $LASTEXITCODE\n"
         },
         {
           "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
@@ -116,7 +118,10 @@
             "if-no-files-found": "warn"
           }
         }
-      ]
+      ],
+      "env": {
+        "MSSQL_POOL_TEST_HOOKS": "ON"
+      }
     },
     "native-platforms": {
       "runs-on": "${{ matrix.os }}",
@@ -135,7 +140,8 @@
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "with": {
             "ref": "${{ env.SOURCE_SHA }}",
-            "persist-credentials": false
+            "persist-credentials": false,
+            "fetch-depth": 0
           }
         },
         {
@@ -147,7 +153,7 @@
         {
           "name": "Install native prerequisites",
           "shell": "bash",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nif [ \"$RUNNER_OS\" = Linux ]; then sudo apt-get update && sudo apt-get install -y unixodbc-dev; fi\nif [ \"$RUNNER_OS\" = macOS ]; then brew install unixodbc openssl; fi\n"
         },
         {
           "name": "Build native target",
@@ -183,7 +189,8 @@
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "with": {
             "ref": "${{ env.SOURCE_SHA }}",
-            "persist-credentials": false
+            "persist-credentials": false,
+            "fetch-depth": 0
           }
         },
         {
@@ -194,7 +201,7 @@
         },
         {
           "name": "Verify source and install build dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2 cryptography\n"
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2 cryptography\n"
         },
         {
           "uses": "github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
@@ -220,22 +227,6 @@
           "with": {
             "ignore_globs": "tests/**,**/test_*.py,benchmarks/**",
             "ignore_rules_list": "DS176209"
-          }
-        },
-        {
-          "name": "Encrypt analysis output",
-          "env": {
-            "ANALYSIS_PUBLIC_KEY": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUFqRlMyRi81akVnNHUyMndiczE5UgpLZ2FrcEZNRFRzbGE0Sy96bENjRGUrZjJISmVBbXFCY3hpZU13bnVjb09RUHdKUWdiMmxVd2tURUkvS281dWFkCkdtd0s0VTRBSTdoVU1SRERtQzM0UEZsTE5QMGVFbUJNQWNBZGNna1JWSjZtUTdCODVWdVkzRGtYZlFOZ3V5UDUKUFVSSWZqUVRZMm1oRG9zUkt5UXVVS2FKNDBKK3pmTjlGbUpzSnFTcjkxbjRiNlM4UUNDUCtYaDNrRlMycmU5cgp5d0VwQStJczgwczZSQUJqNm5Ma1RjNExpK1JnNGJuRFdNZHFqQ0Nvd1N6ZU5zeStnaS95cURiZGpuZjZoOTBVCm5laEhmU0M0eW1GSFpYaHdlVzZFN3h2UUdDZjF6MldpeEV0alFMd1lLRDNrZlhGbDRHdlM0b0t4UzcrVVVNd2kKTjRZaFo1RE9NUWc2SkpOMVBrdEltbjFSYllkMkZaSUovcXBmRE4rdmRNc2JEV2tzVlc0Q2ZPaXJOcEFyRVA3NQpJUHA5L0dNNFJHOHJRNjBRSndYL21tNzAxblpMb2xwWkEwRXRWOEYwdmFLMDNYa0w2K2RUUGNqNmEzeXJqUDRBCnVOM1pRNFo2RHRyMk1uelBITC9rL2lPR3VUa3FkeUwxcWUrcExEZjRFNUJkQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="
-          },
-          "run": "python - <<'ENC'\nimport os,json,pathlib,base64,zlib\nfrom cryptography.hazmat.primitives import serialization,hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nfrom cryptography.hazmat.primitives.ciphers.aead import AESGCM\npaths=list(pathlib.Path('codeql-results').glob('*.sarif'))+[pathlib.Path('devskim-results.sarif')]\npaths=[p for p in paths if p.exists()]\nassert paths\npayload=json.dumps({p.name:json.loads(p.read_text()) for p in paths}).encode()\npublic=serialization.load_pem_public_key(base64.b64decode(os.environ['ANALYSIS_PUBLIC_KEY']))\nkey=AESGCM.generate_key(bit_length=256);nonce=os.urandom(12)\nsealed=public.encrypt(key,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))\nresult={'key':sealed,'nonce':nonce,'data':AESGCM(key).encrypt(nonce,zlib.compress(payload),None)}\npathlib.Path('encrypted-analysis.json').write_text(json.dumps({k:base64.b64encode(v).decode() for k,v in result.items()}))\nENC\n"
-        },
-        {
-          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-          "with": {
-            "name": "private-analysis-${{ matrix.kind }}",
-            "path": "encrypted-analysis.json",
-            "if-no-files-found": "error",
-            "retention-days": 1
           }
         }
       ]
