@@ -14,7 +14,7 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "59f38e60aa9696e2c2016d5bae0621ac02c03090",
+    "SOURCE_SHA": "c97a83e01c7318299d7be1eeb08afe74437c9f7c",
     "BASELINE_SHA": "cc4eda1109508a6a4f43db4a8de199c1e74cfeb8",
     "MSSQL_PYTHON_RS_VERSION": "0.6.0.dev20261207",
     "MSSQL_ARROW_TEST_INTERPOSITION": "1"
@@ -56,7 +56,7 @@
         },
         {
           "name": "Run upstream full suite and unified coverage",
-          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\nbash generate_codecov.sh --reruns 3 --reruns-delay 2\npython -m pytest tests/test_typing.py -m typing -v\ntest -s unified-coverage/coverage.xml\n"
+          "run": "python -m pre_commit run black-check --all-files --hook-stage pre-push\nbash generate_codecov.sh --reruns 3 --reruns-delay 2\npython -m pytest tests/test_typing.py -m typing -v\ntest -s coverage.xml && test -s total.info\n"
         },
         {
           "name": "Restore instrumented source and redact reports",
@@ -68,8 +68,8 @@
           "if": "always()",
           "with": {
             "name": "merged-main-coverage",
-            "path": "test-results.xml\ncoverage.xml\ntotal.infounified-coverage/coverage.xml\n",
-            "if-no-files-found": "warn"
+            "path": "test-results.xml\ncoverage.xml\ntotal.info\n",
+            "if-no-files-found": "error"
           }
         }
       ]

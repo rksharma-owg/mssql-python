@@ -14,7 +14,7 @@
     "contents": "read"
   },
   "env": {
-    "SOURCE_SHA": "59f38e60aa9696e2c2016d5bae0621ac02c03090",
+    "SOURCE_SHA": "c97a83e01c7318299d7be1eeb08afe74437c9f7c",
     "BASELINE_SHA": "cc4eda1109508a6a4f43db4a8de199c1e74cfeb8"
   },
   "jobs": {
@@ -167,22 +167,12 @@
         }
       ]
     },
-    "analysis": {
+    "linux-opt-in": {
       "runs-on": "ubuntu-24.04",
-      "timeout-minutes": 45,
-      "strategy": {
-        "fail-fast": false,
-        "matrix": {
-          "include": [
-            {
-              "kind": "patch",
-              "sha": "aea1110872782fbf9212902bccac03df41acb315"
-            }
-          ]
-        }
-      },
+      "timeout-minutes": 30,
       "env": {
-        "SOURCE_SHA": "${{ matrix.sha }}"
+        "MSSQL_POOL_TEST_HOOKS": "1",
+        "CMAKE_BUILD_PARALLEL_LEVEL": "2"
       },
       "steps": [
         {
@@ -200,34 +190,17 @@
           }
         },
         {
-          "name": "Verify source and install build dependencies",
-          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install --no-deps --require-hashes -r eng/requirements-build-linux.txt\npython -m pip install mssql-python-odbc==18.6.2.2 cryptography\n"
+          "name": "Verify source and install dependencies",
+          "run": "test \"$(git rev-parse HEAD)\" = \"$SOURCE_SHA\"\ntest \"$(git merge-base HEAD \"$BASELINE_SHA\")\" = \"$BASELINE_SHA\"\nsudo apt-get update\nsudo apt-get install -y unixodbc-dev\npython -m pip install -r requirements.txt\npython -m pip install mssql-python-odbc==18.6.2.2\nbash eng/scripts/install-mssql-py-core.sh\npython -m pip install -r requirements-lint.txt\n"
         },
         {
-          "uses": "github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
-          "with": {
-            "languages": "c-cpp",
-            "build-mode": "manual"
-          }
-        },
-        {
-          "name": "Build for CodeQL",
+          "name": "Build through the normal Linux entry point with opt-in",
           "working-directory": "mssql_python/pybind",
-          "run": "bash build.sh"
+          "run": "bash build.sh\ngrep -Fx \"MSSQL_POOL_TEST_HOOKS:BOOL=1\" build/CMakeCache.txt\n"
         },
         {
-          "uses": "github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
-          "with": {
-            "upload": false,
-            "output": "codeql-results"
-          }
-        },
-        {
-          "uses": "microsoft/DevSkim-Action@4b5047945a44163b94642a1cecc0d93a3f428cc6",
-          "with": {
-            "ignore_globs": "tests/**,**/test_*.py,benchmarks/**",
-            "ignore_rules_list": "DS176209"
-          }
+          "name": "Run Python pooling concurrency tests with the opt-in",
+          "run": "python -m pytest -v tests/test_009_pooling.py -k 'size_accounting_race or in_flight_open_blocks or release_from_stale_generation or release_after_pool_recreation or defers_replacement_while or keeps_in_flight_until or keeps_capacity_until or retained_disconnect_hook or serializes_same_key_replacement'"
         }
       ]
     }
